@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Atmosphere-Rebuild-Time: 2024-06-25T22:49:25Z
 
-FROM ghcr.io/vexxhost/openstack-venv-builder:zed@sha256:8e4c415bfca78d71f59d80a72a7b9353030ab71b1ccb39b14db4c30dd0f307e9 AS build
+FROM ghcr.io/vexxhost/openstack-venv-builder:zed@sha256:f8c0eadf34aaedbfec2df16010993fab04cef0fa1b05f1f72dc5979162424eba AS build
 ENV UV_INDEX=https://packages.vexxhost.com/pypi/openstack/simple/
 ARG OCTAVIA_VERSION=11.0.3+a8e.4.4
 RUN --mount=type=bind,from=ovn-octavia-provider,source=/,target=/src/ovn-octavia-provider,readwrite <<EOF bash -xe
