@@ -1,0 +1,201 @@
+From 0f30b711034af98b874918462df0b692a5df452b Mon Sep 17 00:00:00 2001
+From: Mohammed Naser <mnaser@vexxhost.com>
+Date: Tue, 14 Jul 2026 14:49:07 -0400
+Subject: [PATCH] UPSTREAM: <carry>: Use issuer SKI for amphora certificate AKI
+
+The Authority Key Identifier (AKI) in an amphora certificate must
+match the Subject Key Identifier (SKI) stored in its issuer
+certificate. Recalculating the identifier from the issuer public key
+assumes a specific SKI derivation algorithm.
+
+cert-manager 1.20 uses Go 1.25, which changed automatically generated
+SKIs from SHA-1 to truncated SHA-256. Octavia consequently writes a
+different AKI into the amphora certificate, so OpenSSL cannot identify
+its issuer.
+
+Copy the issuer certificate's SKI when present. Retain public-key
+derivation as a fallback for CAs without an SKI.
+
+Closes-Bug: #2160649
+Assisted-by: OpenAI GPT-5.6 Sol
+Change-Id: Ib08b7e4b099fe62b8748c655e2146eab0846b211
+Signed-off-by: Mohammed Naser <mnaser@vexxhost.com>
+(cherry picked from commit 60b2f51e4f0966db57818033d8093cffc2b3fc85)
+(cherry picked from commit 08619a7c32f58ef1f71b4611670c2bfdc5aff0c7)
+Signed-off-by: Mohammed Naser <mnaser@vexxhost.com>
+Conflicts:
+        octavia/tests/unit/certificates/generator/test_local.py
+---
+ octavia/certificates/generator/local.py       | 17 ++++-
+ .../unit/certificates/generator/test_local.py | 67 ++++++++++++++-----
+ ...a-cert-issuer-key-id-864bf46d8c4b9a45.yaml |  9 +++
+ 3 files changed, 74 insertions(+), 19 deletions(-)
+ create mode 100644 releasenotes/notes/fix-amphora-cert-issuer-key-id-864bf46d8c4b9a45.yaml
+
+diff --git a/octavia/certificates/generator/local.py b/octavia/certificates/generator/local.py
+index 79bbf6abd..32bafd765 100644
+--- a/octavia/certificates/generator/local.py
++++ b/octavia/certificates/generator/local.py
+@@ -164,9 +164,22 @@ class LocalCertGenerator(cert_gen.CertGenerator):
+                     lo_req.public_key()),
+                 critical=False
+             )
++            # Prefer the issuer certificate's stored SKI because its
++            # derivation may differ from the public-key derivation. Fall back
++            # only when the issuer certificate has no SKI extension.
++            try:
++                issuer_ski = lo_cert.extensions.get_extension_for_class(
++                    x509.SubjectKeyIdentifier).value
++                authority_key_identifier = x509.AuthorityKeyIdentifier(
++                    key_identifier=issuer_ski.digest,
++                    authority_cert_issuer=None,
++                    authority_cert_serial_number=None)
++            except x509.ExtensionNotFound:
++                authority_key_identifier = (
++                    x509.AuthorityKeyIdentifier.from_issuer_public_key(
++                        lo_cert.public_key()))
+             new_cert = new_cert.add_extension(
+-                x509.AuthorityKeyIdentifier.from_issuer_public_key(
+-                    lo_cert.public_key()),
++                authority_key_identifier,
+                 critical=False
+             )
+             signed_cert = new_cert.sign(private_key=lo_key,
+diff --git a/octavia/tests/unit/certificates/generator/test_local.py b/octavia/tests/unit/certificates/generator/test_local.py
+index 8feb2fbf0..e2b9cb301 100644
+--- a/octavia/tests/unit/certificates/generator/test_local.py
++++ b/octavia/tests/unit/certificates/generator/test_local.py
+@@ -18,6 +18,7 @@ from cryptography.hazmat import backends
+ from cryptography.hazmat.primitives import hashes
+ from cryptography.hazmat.primitives import serialization
+ from cryptography import x509
++from oslo_utils import timeutils
+ 
+ import octavia.certificates.generator.local as local_cert_gen
+ from octavia.tests.unit.certificates.generator import local_csr
+@@ -30,15 +31,7 @@ class TestLocalGenerator(local_csr.BaseLocalCSRTestCase):
+ 
+         # Setup CA data
+ 
+-        ca_cert = x509.CertificateBuilder()
+-        valid_from_datetime = datetime.datetime.utcnow()
+-        valid_until_datetime = (datetime.datetime.utcnow() +
+-                                datetime.timedelta(
+-            seconds=2 * 365 * 24 * 60 * 60))
+-        ca_cert = ca_cert.not_valid_before(valid_from_datetime)
+-        ca_cert = ca_cert.not_valid_after(valid_until_datetime)
+-        ca_cert = ca_cert.serial_number(1)
+-        subject_name = x509.Name([
++        self.ca_subject_name = x509.Name([
+             x509.NameAttribute(x509.oid.NameOID.COUNTRY_NAME, "US"),
+             x509.NameAttribute(x509.oid.NameOID.STATE_OR_PROVINCE_NAME,
+                                "Oregon"),
+@@ -47,18 +40,32 @@ class TestLocalGenerator(local_csr.BaseLocalCSRTestCase):
+                                "Springfield Nuclear Power Plant"),
+             x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "maggie1"),
+         ])
+-        ca_cert = ca_cert.subject_name(subject_name)
+-        ca_cert = ca_cert.issuer_name(subject_name)
++        self.ca_certificate = self._create_ca_certificate()
++
++        self.cert_generator = local_cert_gen.LocalCertGenerator
++
++    def _create_ca_certificate(self, subject_key_identifier=None):
++        valid_from_datetime = timeutils.utcnow()
++        valid_until_datetime = (timeutils.utcnow() +
++                                datetime.timedelta(
++            seconds=2 * 365 * 24 * 60 * 60))
++        ca_cert = x509.CertificateBuilder()
++        ca_cert = ca_cert.not_valid_before(valid_from_datetime)
++        ca_cert = ca_cert.not_valid_after(valid_until_datetime)
++        ca_cert = ca_cert.serial_number(1)
++        ca_cert = ca_cert.subject_name(self.ca_subject_name)
++        ca_cert = ca_cert.issuer_name(self.ca_subject_name)
+         ca_cert = ca_cert.public_key(self.ca_key.public_key())
++        if subject_key_identifier:
++            ca_cert = ca_cert.add_extension(
++                subject_key_identifier, critical=False)
+         signed_cert = ca_cert.sign(private_key=self.ca_key,
+                                    algorithm=hashes.SHA256(),
+                                    backend=backends.default_backend())
+ 
+-        self.ca_certificate = signed_cert.public_bytes(
++        return signed_cert.public_bytes(
+             encoding=serialization.Encoding.PEM)
+ 
+-        self.cert_generator = local_cert_gen.LocalCertGenerator
+-
+     def test_sign_cert(self):
+         # Attempt sign a cert
+         signed_cert = self.cert_generator.sign_cert(
+@@ -78,7 +85,7 @@ class TestLocalGenerator(local_csr.BaseLocalCSRTestCase):
+             data=signed_cert, backend=backends.default_backend())
+ 
+         # Make sure expiry time is accurate
+-        should_expire = (datetime.datetime.utcnow() +
++        should_expire = (timeutils.utcnow() +
+                          datetime.timedelta(seconds=2 * 365 * 24 * 60 * 60))
+         diff = should_expire - cert.not_valid_after
+         self.assertLess(diff, datetime.timedelta(seconds=10))
+@@ -108,7 +115,33 @@ class TestLocalGenerator(local_csr.BaseLocalCSRTestCase):
+         # Make sure AuthorityKeyIdentifier extension is present
+         aki = cert.extensions.get_extension_for_class(
+             x509.AuthorityKeyIdentifier)
+-        self.assertIsNotNone(aki.value.key_identifier)
++        expected_aki = x509.SubjectKeyIdentifier.from_public_key(
++            self.ca_key.public_key()).digest
++        self.assertEqual(expected_aki, aki.value.key_identifier)
++        self.assertFalse(aki.critical)
++
++    def test_sign_cert_uses_ca_subject_key_identifier(self):
++        issuer_ski = x509.SubjectKeyIdentifier(b'\x01' * 20)
++        ca_certificate = self._create_ca_certificate(issuer_ski)
++
++        signed_cert = self.cert_generator.sign_cert(
++            csr=self.certificate_signing_request,
++            validity=2 * 365 * 24 * 60 * 60,
++            ca_cert=ca_certificate,
++            ca_key=self.ca_private_key,
++            ca_key_pass=self.ca_private_key_passphrase,
++            ca_digest=self.signing_digest
++        )
++
++        cert = x509.load_pem_x509_certificate(
++            data=signed_cert, backend=backends.default_backend())
++        aki = cert.extensions.get_extension_for_class(
++            x509.AuthorityKeyIdentifier)
++        derived_ski = x509.SubjectKeyIdentifier.from_public_key(
++            self.ca_key.public_key())
++
++        self.assertEqual(issuer_ski.digest, aki.value.key_identifier)
++        self.assertNotEqual(derived_ski.digest, aki.value.key_identifier)
+         self.assertFalse(aki.critical)
+ 
+     def test_sign_cert_passphrase_none(self):
+@@ -135,7 +168,7 @@ class TestLocalGenerator(local_csr.BaseLocalCSRTestCase):
+             data=signed_cert, backend=backends.default_backend())
+ 
+         # Make sure expiry time is accurate
+-        should_expire = (datetime.datetime.utcnow() +
++        should_expire = (timeutils.utcnow() +
+                          datetime.timedelta(seconds=2 * 365 * 24 * 60 * 60))
+         diff = should_expire - cert.not_valid_after
+         self.assertLess(diff, datetime.timedelta(seconds=10))
+diff --git a/releasenotes/notes/fix-amphora-cert-issuer-key-id-864bf46d8c4b9a45.yaml b/releasenotes/notes/fix-amphora-cert-issuer-key-id-864bf46d8c4b9a45.yaml
+new file mode 100644
+index 000000000..eb7ec5431
+--- /dev/null
++++ b/releasenotes/notes/fix-amphora-cert-issuer-key-id-864bf46d8c4b9a45.yaml
+@@ -0,0 +1,9 @@
++---
++fixes:
++  - |
++    Fixed amphora certificate generation when the issuing CA's Subject Key
++    Identifier (SKI) was not derived using SHA-1. The amphora certificate's
++    Authority Key Identifier (AKI) is now copied from the CA certificate's
++    SKI, with public-key derivation retained as a fallback for CAs without an
++    SKI. This restores compatibility with CAs generated by cert-manager 1.20
++    and other issuers using a different SKI derivation algorithm.
+-- 
+2.43.0
+
