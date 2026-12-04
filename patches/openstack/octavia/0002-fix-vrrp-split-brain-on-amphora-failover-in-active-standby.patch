@@ -1,0 +1,226 @@
+From edc28e7d42e984b969b5e55bb0c1ea5478a1f37e Mon Sep 17 00:00:00 2001
+From: Gregory Thiemonge <gthiemon@redhat.com>
+Date: Tue, 30 Jun 2026 09:19:48 +0000
+Subject: [PATCH] UPSTREAM: <carry>: Fix VRRP split-brain on amphora failover
+ in ACTIVE_STANDBY
+
+During failover in ACTIVE_STANDBY topology, when an amphora is in ERROR
+status and a replacement is created, both the old ERROR amphora and the
+new amphora could become VRRP MASTER simultaneously (split-brain). This
+happened because the VRRP config update and start were silently skipped
+for non-ALLOCATED amphorae, leaving the old amphora's keepalived running
+as MASTER while the new amphora also elected itself MASTER.
+
+Fix this by detecting ERROR amphorae in AmphoraIndexVRRPUpdate (after
+the existing DB fetch, so zero overhead for the normal case) and
+actively stopping their VRRP service. Add a single-amphora
+stop_vrrp_service_on_amphora() driver method to support this.
+
+Change-Id: I96d0a098d44f4898770f8de268a342734abaeaa0
+Closes-Bug: #2121370
+Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>
+Signed-off-by: Gregory Thiemonge <gthiemon@redhat.com>
+(cherry picked from commit 397ba5389f3b0b01ce0a98bab12322c88696656a)
+(cherry picked from commit cdd0536b8bcc5bf49e8a6feef2805f9d8a098239)
+(cherry picked from commit c835d4ec490335e151780c48342046de55c7451c)
+Signed-off-by: Mohammed Naser <mnaser@vexxhost.com>
+---
+ octavia/amphorae/drivers/driver_base.py       | 11 ++++++
+ .../drivers/keepalived/vrrp_rest_driver.py    | 18 ++++++++-
+ .../amphorae/drivers/noop_driver/driver.py    |  3 ++
+ .../worker/v2/tasks/amphora_driver_tasks.py   | 17 +++++++++
+ .../keepalived/test_vrrp_rest_driver.py       | 15 +++++++-
+ .../v2/tasks/test_amphora_driver_tasks.py     | 38 +++++++++++++++++++
+ ...it-brain-on-failover-8a95147ebc351de5.yaml |  9 +++++
+ 7 files changed, 108 insertions(+), 3 deletions(-)
+ create mode 100644 releasenotes/notes/fix-vrrp-split-brain-on-failover-8a95147ebc351de5.yaml
+
+diff --git a/octavia/amphorae/drivers/driver_base.py b/octavia/amphorae/drivers/driver_base.py
+index e06cb01aa..3ea8c5271 100644
+--- a/octavia/amphorae/drivers/driver_base.py
++++ b/octavia/amphorae/drivers/driver_base.py
+@@ -292,6 +292,17 @@ class VRRPDriverMixin(metaclass=abc.ABCMeta):
+         :param loadbalancer: loadbalancer object
+         """
+ 
++    @abc.abstractmethod
++    def stop_vrrp_service_on_amphora(self, amphora, timeout_dict=None):
++        """Stop the VRRP service on a single amphora.
++
++        :param amphora: The amphora object to stop the service on.
++        :param timeout_dict: Dictionary of timeout values for calls to the
++                             amphora. May contain: req_conn_timeout,
++                             req_read_timeout, conn_max_retries,
++                             conn_retry_interval
++        """
++
+     @abc.abstractmethod
+     def start_vrrp_service(self, amphora, timeout_dict=None):
+         """Start the VRRP services on the amphora
+diff --git a/octavia/amphorae/drivers/keepalived/vrrp_rest_driver.py b/octavia/amphorae/drivers/keepalived/vrrp_rest_driver.py
+index 33a2e7bbf..2de33a545 100644
+--- a/octavia/amphorae/drivers/keepalived/vrrp_rest_driver.py
++++ b/octavia/amphorae/drivers/keepalived/vrrp_rest_driver.py
+@@ -69,8 +69,22 @@ class KeepalivedAmphoraDriverMixin(driver_base.VRRPDriverMixin):
+             lambda amp: amp.status == constants.AMPHORA_ALLOCATED,
+                 loadbalancer.amphorae):
+ 
+-            self._populate_amphora_api_version(amp)
+-            self.clients[amp.api_version].stop_vrrp(amp)
++            self.stop_vrrp_service_on_amphora(amp)
++
++    def stop_vrrp_service_on_amphora(self, amphora, timeout_dict=None):
++        """Stop the VRRP service on a single amphora.
++
++        :param amphora: amphora object
++        :param timeout_dict: Dictionary of timeout values for calls to the
++                             amphora. May contain: req_conn_timeout,
++                             req_read_timeout, conn_max_retries,
++                             conn_retry_interval
++        """
++        LOG.info("Stop amphora %s VRRP Service.", amphora.id)
++
++        self._populate_amphora_api_version(amphora,
++                                           timeout_dict=timeout_dict)
++        self.clients[amphora.api_version].stop_vrrp(amphora)
+ 
+     def start_vrrp_service(self, amphora, timeout_dict=None):
+         """Start the VRRP services on an amphorae.
+diff --git a/octavia/amphorae/drivers/noop_driver/driver.py b/octavia/amphorae/drivers/noop_driver/driver.py
+index 98906886d..eee228c82 100644
+--- a/octavia/amphorae/drivers/noop_driver/driver.py
++++ b/octavia/amphorae/drivers/noop_driver/driver.py
+@@ -210,6 +210,9 @@ class NoopAmphoraLoadBalancerDriver(
+     def stop_vrrp_service(self, loadbalancer):
+         pass
+ 
++    def stop_vrrp_service_on_amphora(self, amphora, timeout_dict=None):
++        pass
++
+     def start_vrrp_service(self, amphora, timeout_dict=None):
+         pass
+ 
+diff --git a/octavia/controller/worker/v2/tasks/amphora_driver_tasks.py b/octavia/controller/worker/v2/tasks/amphora_driver_tasks.py
+index 4d2dc9d1c..495e58082 100644
+--- a/octavia/controller/worker/v2/tasks/amphora_driver_tasks.py
++++ b/octavia/controller/worker/v2/tasks/amphora_driver_tasks.py
+@@ -598,6 +598,23 @@ class AmphoraIndexVRRPUpdate(BaseAmphoraTask):
+                                                id=amphora_id)
+                 loadbalancer = self.loadbalancer_repo.get(session,
+                                                           id=loadbalancer_id)
++
++            # If the amphora is in ERROR status, stop its VRRP service to
++            # prevent split-brain (LP#2121370). During failover, the old
++            # ERROR amphora may still be running VRRP as MASTER while the
++            # new replacement also becomes MASTER.
++            if db_amp.status == constants.ERROR:
++                LOG.warning(
++                    "Amphora %s is in ERROR status, stopping VRRP "
++                    "service to prevent split-brain.", amphora_id)
++                try:
++                    self.amphora_driver.stop_vrrp_service_on_amphora(
++                        db_amp, timeout_dict)
++                except Exception:
++                    LOG.debug("Could not stop VRRP on ERROR amphora %s "
++                              "(may be unreachable)", amphora_id)
++                return
++
+             db_amp.vrrp_interface = amp_vrrp_int
+             self.amphora_driver.update_vrrp_conf(
+                 loadbalancer, amphorae_network_config, db_amp, timeout_dict)
+diff --git a/octavia/tests/unit/amphorae/drivers/keepalived/test_vrrp_rest_driver.py b/octavia/tests/unit/amphorae/drivers/keepalived/test_vrrp_rest_driver.py
+index fabfbae91..f2e3eb7df 100644
+--- a/octavia/tests/unit/amphorae/drivers/keepalived/test_vrrp_rest_driver.py
++++ b/octavia/tests/unit/amphorae/drivers/keepalived/test_vrrp_rest_driver.py
+@@ -96,10 +96,23 @@ class TestVRRPRestDriver(base.TestCase):
+         mock_templater.assert_not_called()
+         self.clients[API_VERSION].upload_vrrp_config.assert_not_called()
+ 
+-    def test_stop_vrrp_service(self):
++    @mock.patch.object(vrrp_rest_driver.KeepalivedAmphoraDriverMixin,
++                       'stop_vrrp_service_on_amphora')
++    def test_stop_vrrp_service(self, mock_stop_on_amphora):
+ 
+         self.keepalived_mixin.stop_vrrp_service(self.lb_mock)
+ 
++        mock_stop_on_amphora.assert_called_once_with(self.amphora_mock)
++
++    def test_stop_vrrp_service_on_amphora(self):
++        timeout_dict = mock.Mock()
++
++        self.keepalived_mixin.stop_vrrp_service_on_amphora(
++            self.amphora_mock, timeout_dict=timeout_dict)
++
++        populate_mock = self.keepalived_mixin._populate_amphora_api_version
++        populate_mock.assert_called_once_with(self.amphora_mock,
++                                              timeout_dict=timeout_dict)
+         self.clients[API_VERSION].stop_vrrp.assert_called_once_with(
+             self.amphora_mock)
+ 
+diff --git a/octavia/tests/unit/controller/worker/v2/tasks/test_amphora_driver_tasks.py b/octavia/tests/unit/controller/worker/v2/tasks/test_amphora_driver_tasks.py
+index 0dbf243a7..3b190b3fa 100644
+--- a/octavia/tests/unit/controller/worker/v2/tasks/test_amphora_driver_tasks.py
++++ b/octavia/tests/unit/controller/worker/v2/tasks/test_amphora_driver_tasks.py
+@@ -1029,6 +1029,44 @@ class TestAmphoraDriverTasks(base.TestCase):
+                                         '1234')
+         mock_amphora_repo_update.assert_not_called()
+ 
++        # Test ERROR amphora - should stop VRRP to prevent split-brain
++        mock_driver.update_vrrp_conf.reset_mock()
++        mock_driver.stop_vrrp_service_on_amphora.reset_mock()
++        error_db_amp = mock.MagicMock()
++        error_db_amp.id = AMP_ID
++        error_db_amp.status = constants.ERROR
++        mock_amphora_repo_get.return_value = error_db_amp
++        amphorae_status = {
++            _amphora_mock[constants.ID]: {
++                constants.UNREACHABLE: False
++            }
++        }
++
++        amphora_vrrp_update_obj2 = (
++            amphora_driver_tasks.AmphoraIndexVRRPUpdate())
++        amphora_vrrp_update_obj2.execute(LB_ID, amphorae_network_config,
++                                         0, [_amphora_mock], amphorae_status,
++                                         'fakeint0',
++                                         _amphora_mock[constants.ID],
++                                         timeout_dict=self.timeout_dict)
++        mock_driver.stop_vrrp_service_on_amphora.assert_called_once_with(
++            error_db_amp, self.timeout_dict)
++        mock_driver.update_vrrp_conf.assert_not_called()
++
++        # Test ERROR amphora when stop_vrrp fails - should not propagate
++        mock_driver.stop_vrrp_service_on_amphora.reset_mock()
++        mock_driver.stop_vrrp_service_on_amphora.side_effect = Exception(
++            'unreachable')
++
++        amphora_vrrp_update_obj2.execute(LB_ID, amphorae_network_config,
++                                         0, [_amphora_mock], amphorae_status,
++                                         'fakeint0',
++                                         _amphora_mock[constants.ID],
++                                         timeout_dict=self.timeout_dict)
++        mock_driver.stop_vrrp_service_on_amphora.assert_called_once_with(
++            error_db_amp, self.timeout_dict)
++        mock_driver.update_vrrp_conf.assert_not_called()
++
+     def test_amphora_vrrp_start(self,
+                                 mock_driver,
+                                 mock_generate_uuid,
+diff --git a/releasenotes/notes/fix-vrrp-split-brain-on-failover-8a95147ebc351de5.yaml b/releasenotes/notes/fix-vrrp-split-brain-on-failover-8a95147ebc351de5.yaml
+new file mode 100644
+index 000000000..d83190eab
+--- /dev/null
++++ b/releasenotes/notes/fix-vrrp-split-brain-on-failover-8a95147ebc351de5.yaml
+@@ -0,0 +1,9 @@
++---
++fixes:
++  - |
++    Fixed a VRRP split-brain issue during amphora failover in ACTIVE_STANDBY
++    topology (LP#2121370). When an amphora in ERROR status was being replaced
++    by failover, both the old ERROR amphora and the new replacement could
++    become VRRP MASTER simultaneously. The VRRP configuration update now
++    detects ERROR amphorae and stops their VRRP service to prevent this
++    condition.
+-- 
+2.43.0
+

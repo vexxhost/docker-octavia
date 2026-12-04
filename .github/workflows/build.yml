@@ -19,6 +19,11 @@ jobs:
     steps:
       - uses: vexxhost/docker-atmosphere/.github/actions/checkout@c2a2333f668bfbf131bd2a7aa8c387be80f0ea85 # main
         with:
+          repository: openstack/octavia
+          ref: c7df0b3f8b1f20817fc9d0a2248436a784a935ef # unmaintained/2025.1
+
+      - uses: vexxhost/docker-atmosphere/.github/actions/checkout@c2a2333f668bfbf131bd2a7aa8c387be80f0ea85 # main
+        with:
           repository: openstack/ovn-octavia-provider
           ref: c59c0061cc83de21375f81c8e6a1fc57662d223c # stable/2025.1
 
@@ -26,5 +31,6 @@ jobs:
         with:
           image-name: octavia
           build-contexts: |
+            octavia=openstack/octavia
             ovn-octavia-provider=openstack/ovn-octavia-provider
           push: ${{ github.event_name != 'pull_request' }}
