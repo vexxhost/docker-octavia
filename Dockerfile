@@ -3,12 +3,11 @@
 # Atmosphere-Rebuild-Time: 2024-06-25T22:49:25Z
 
 FROM ghcr.io/vexxhost/openstack-venv-builder:2024.2@sha256:6c0f19fdfa8cc91b9c0e7929a39630f3cb7127a4ca9ac96d8769669970307f69 AS build
-ENV UV_INDEX=https://packages.vexxhost.com/pypi/openstack/simple/
-ARG OCTAVIA_VERSION=15.1.0+a8e.9.1
-RUN --mount=type=bind,from=ovn-octavia-provider,source=/,target=/src/ovn-octavia-provider,readwrite <<EOF bash -xe
+RUN --mount=type=bind,from=octavia,source=/,target=/src/octavia,readwrite \
+    --mount=type=bind,from=ovn-octavia-provider,source=/,target=/src/ovn-octavia-provider,readwrite <<EOF bash -xe
 uv pip install \
     --constraint /upper-constraints.txt \
-        "octavia[redis]==${OCTAVIA_VERSION}" \
+        /src/octavia[redis] \
         /src/ovn-octavia-provider
 EOF
 
