@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2025 VEXXHOST, Inc.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-FROM ghcr.io/vexxhost/openstack-venv-builder:2025.2@sha256:cff8875558f6ddaae302b75636707e9ff737a9ef5639156453f509653fb6d76e AS build
+FROM ghcr.io/vexxhost/openstack-venv-builder:2025.2@sha256:82c468e5141976f6ba45adc66d083bb6cf4d1931d5dfc9f3496985ab75a24759 AS build
 RUN --mount=type=bind,from=octavia,source=/,target=/src/octavia,readwrite \
     --mount=type=bind,from=ovn-octavia-provider,source=/,target=/src/ovn-octavia-provider,readwrite <<EOF bash -xe
 uv pip install \
@@ -10,7 +10,7 @@ uv pip install \
         /src/ovn-octavia-provider
 EOF
 
-FROM ghcr.io/vexxhost/python-base:2025.2@sha256:698e7665014b212bcd9562d079221eebf68cdd49342a182700ca1cb46bdc7a18
+FROM ghcr.io/vexxhost/python-base:2025.2@sha256:6401d3bd5e3e97d1bb757b57029542dbb02988064504545784c0d69aad39aa01
 RUN \
     groupadd -g 42424 octavia && \
     useradd -u 42424 -g 42424 -M -d /var/lib/octavia -s /usr/sbin/nologin -c "Octavia User" octavia && \
