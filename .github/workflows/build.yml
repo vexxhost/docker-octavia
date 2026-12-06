@@ -17,17 +17,17 @@ jobs:
       packages: write
       pull-requests: write
     steps:
-      - uses: vexxhost/docker-atmosphere/.github/actions/checkout@c2a2333f668bfbf131bd2a7aa8c387be80f0ea85 # main
+      - uses: vexxhost/docker-atmosphere/.github/actions/checkout@68c03a9f4ec968460def6749f1458381f33b4996 # main
         with:
           repository: openstack/octavia
           ref: c7df0b3f8b1f20817fc9d0a2248436a784a935ef # unmaintained/2025.1
 
-      - uses: vexxhost/docker-atmosphere/.github/actions/checkout@c2a2333f668bfbf131bd2a7aa8c387be80f0ea85 # main
+      - uses: vexxhost/docker-atmosphere/.github/actions/checkout@68c03a9f4ec968460def6749f1458381f33b4996 # main
         with:
           repository: openstack/ovn-octavia-provider
           ref: c59c0061cc83de21375f81c8e6a1fc57662d223c # stable/2025.1
 
-      - uses: vexxhost/docker-atmosphere/.github/actions/build-image@c2a2333f668bfbf131bd2a7aa8c387be80f0ea85 # main
+      - uses: vexxhost/docker-atmosphere/.github/actions/build-image@68c03a9f4ec968460def6749f1458381f33b4996 # main
         with:
           image-name: octavia
           build-contexts: |
