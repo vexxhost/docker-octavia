@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Atmosphere-Rebuild-Time: 2024-06-25T22:49:25Z
 
-FROM ghcr.io/vexxhost/openstack-venv-builder:2024.1@sha256:b1e3e9a16e79ea6932f176b23a63fceb8c116bf2b8bbee350257271d1f3bfde6 AS build
+FROM ghcr.io/vexxhost/openstack-venv-builder:2024.1@sha256:163856d97e19fb6939558fbc2d19a83d8b4fece603d6ed868ef89819460dcf5c AS build
 ENV UV_INDEX=https://packages.vexxhost.com/pypi/openstack/simple/
 ARG OCTAVIA_VERSION=14.0.2+a8e.16.2
 RUN --mount=type=bind,from=ovn-octavia-provider,source=/,target=/src/ovn-octavia-provider,readwrite <<EOF bash -xe
@@ -12,7 +12,7 @@ uv pip install \
         /src/ovn-octavia-provider
 EOF
 
-FROM ghcr.io/vexxhost/python-base:2024.1@sha256:4262758e69a5859f8687128307f94dd3f299e67a06ff3a2d1a2660f42ed35b06
+FROM ghcr.io/vexxhost/python-base:2024.1@sha256:0ff40dffbdf515ccd031d8041284a23fed929a10f4badf9a2d5bc1fbedfd1aa6
 RUN \
     groupadd -g 42424 octavia && \
     useradd -u 42424 -g 42424 -M -d /var/lib/octavia -s /usr/sbin/nologin -c "Octavia User" octavia && \
